@@ -11,12 +11,19 @@ local MAX_SAFE_FOV = 179
 local STEP = 5
 local MAX_ZOOM_DISTANCE = math.huge
 
---// Sway settings
+--// Camera sway settings
 local SWAY_ENABLED = true
 local TURN_SWAY_AMOUNT = 0.08
 local STRAFE_SWAY_ANGLE = math.rad(2.5)
 local MAX_SWAY_ANGLE = math.rad(6)
 local SWAY_SMOOTHNESS = 10
+
+--// Character sway settings
+local CHARACTER_SWAY_ENABLED = true
+local CHARACTER_TURN_SWAY = 0.12
+local CHARACTER_MAX_ROLL = math.rad(12)
+local CHARACTER_MAX_PITCH = math.rad(6)
+local CHARACTER_SWAY_SMOOTHNESS = 10
 
 local PRE_RENDER_BIND = "InfiniteFOV_Restore"
 local POST_RENDER_BIND = "InfiniteFOV_Apply"
@@ -30,6 +37,13 @@ local lastUnscaledCFrame
 local lastModifiedCFrame
 local prevLookXZ
 local currentRoll = 0
+
+--// Character sway state
+local boundCharacter
+local rootJoint
+local baseRootC0
+local charRoll = 0
+local charPitch = 0
 
 local function getTargetEngineFOV()
     return math.clamp(currentFOV, 1, ENGINE_MAX_FOV)
@@ -52,6 +66,51 @@ local function restoreCameraCFrame(targetCamera)
     end
     lastUnscaledCFrame = nil
     lastModifiedCFrame = nil
+end
+
+local function restoreCharacterJoint()
+    if rootJoint and rootJoint.Parent and baseRootC0 then
+        rootJoint.C0 = baseRootC0
+    end
+end
+
+local function findRootJoint(character)
+    local lowerTorso = character:FindFirstChild("LowerTorso")
+    if lowerTorso then
+        local r15Root = lowerTorso:FindFirstChild("Root")
+        if r15Root and r15Root:IsA("Motor6D") then
+            return r15Root
+        end
+    end
+
+    local hrp = character:FindFirstChild("HumanoidRootPart")
+    if hrp then
+        local r6Root = hrp:FindFirstChild("RootJoint")
+        if r6Root and r6Root:IsA("Motor6D") then
+            return r6Root
+        end
+    end
+
+    return nil
+end
+
+local function bindCharacter(character)
+    restoreCharacterJoint()
+    boundCharacter = character
+    rootJoint = nil
+    baseRootC0 = nil
+    charRoll = 0
+    charPitch = 0
+
+    if not character then
+        return
+    end
+
+    local joint = findRootJoint(character)
+    if joint then
+        rootJoint = joint
+        baseRootC0 = joint.C0
+    end
 end
 
 local function getStrafeSway(unscaledCFrame)
@@ -77,12 +136,6 @@ local function getStrafeSway(unscaledCFrame)
 end
 
 local function updateSwayRoll(unscaledCFrame, dt)
-    if not SWAY_ENABLED then
-        currentRoll = 0
-        prevLookXZ = nil
-        return 0
-    end
-
     local look = unscaledCFrame.LookVector
     local lookXZ = Vector3.new(look.X, 0, look.Z)
     local yawRate = 0
@@ -100,13 +153,77 @@ local function updateSwayRoll(unscaledCFrame, dt)
         prevLookXZ = nil
     end
 
+    if not SWAY_ENABLED then
+        currentRoll = 0
+        return 0, yawRate
+    end
+
     local turnTarget = math.clamp(yawRate * TURN_SWAY_AMOUNT, -MAX_SWAY_ANGLE, MAX_SWAY_ANGLE)
     local strafeTarget = getStrafeSway(unscaledCFrame)
     local targetRoll = math.clamp(turnTarget + strafeTarget, -MAX_SWAY_ANGLE, MAX_SWAY_ANGLE)
 
     local alpha = 1 - math.exp(-SWAY_SMOOTHNESS * math.min(dt, 0.1))
     currentRoll = currentRoll + (targetRoll - currentRoll) * alpha
-    return currentRoll
+    return currentRoll, yawRate
+end
+
+local function updateCharacterSway(yawRate, dt)
+    if not player then
+        return
+    end
+
+    local character = player.Character
+    if character ~= boundCharacter then
+        bindCharacter(character)
+    end
+
+    if not character then
+        return
+    end
+
+    if not rootJoint or not rootJoint.Parent then
+        local joint = findRootJoint(character)
+        if not joint then
+            return
+        end
+        rootJoint = joint
+        baseRootC0 = joint.C0
+    end
+
+    if not CHARACTER_SWAY_ENABLED then
+        if math.abs(charRoll) > 1e-5 or math.abs(charPitch) > 1e-5 then
+            charRoll = 0
+            charPitch = 0
+            restoreCharacterJoint()
+        end
+        return
+    end
+
+    local rootPart = character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local targetRoll = 0
+    local targetPitch = 0
+
+    if rootPart and rootPart:IsA("BasePart") and humanoid and humanoid.Health > 0 and not humanoid.Sit then
+        local walkSpeed = math.max(humanoid.WalkSpeed, 1)
+        local vel = rootPart.AssemblyLinearVelocity
+        local flatVel = Vector3.new(vel.X, 0, vel.Z)
+
+        local rightRatio = math.clamp(flatVel:Dot(rootPart.CFrame.RightVector) / walkSpeed, -1, 1)
+        local forwardRatio = math.clamp(flatVel:Dot(rootPart.CFrame.LookVector) / walkSpeed, -1, 1)
+
+        local turnRoll = math.clamp(yawRate * CHARACTER_TURN_SWAY, -CHARACTER_MAX_ROLL, CHARACTER_MAX_ROLL)
+        local strafeRoll = -rightRatio * CHARACTER_MAX_ROLL
+
+        targetRoll = math.clamp(turnRoll + strafeRoll, -CHARACTER_MAX_ROLL, CHARACTER_MAX_ROLL)
+        targetPitch = math.clamp(-forwardRatio * CHARACTER_MAX_PITCH, -CHARACTER_MAX_PITCH, CHARACTER_MAX_PITCH)
+    end
+
+    local alpha = 1 - math.exp(-CHARACTER_SWAY_SMOOTHNESS * math.min(dt, 0.1))
+    charRoll = charRoll + (targetRoll - charRoll) * alpha
+    charPitch = charPitch + (targetPitch - charPitch) * alpha
+
+    rootJoint.C0 = CFrame.new(baseRootC0.Position) * CFrame.Angles(charPitch, 0, charRoll) * baseRootC0.Rotation
 end
 
 local function bindCamera(newCamera)
@@ -154,7 +271,7 @@ RunService:BindToRenderStep(PRE_RENDER_BIND, Enum.RenderPriority.Camera.Value - 
     restoreCameraCFrame(camera)
 end)
 
---// Apply camera sway and extend FOV past Roblox's 120-degree FieldOfView cap
+--// Apply camera sway, character sway, and extend FOV past Roblox's 120-degree cap
 RunService:BindToRenderStep(POST_RENDER_BIND, Enum.RenderPriority.Camera.Value + 1, function(dt)
     if not camera then
         return
@@ -163,7 +280,9 @@ RunService:BindToRenderStep(POST_RENDER_BIND, Enum.RenderPriority.Camera.Value +
     applyEngineFOV()
 
     local unscaled = camera.CFrame
-    local roll = updateSwayRoll(unscaled, dt)
+    local roll, yawRate = updateSwayRoll(unscaled, dt)
+    updateCharacterSway(yawRate, dt)
+
     local needsScale = currentFOV > ENGINE_MAX_FOV
     local needsSway = math.abs(roll) > 1e-5
 
@@ -186,7 +305,7 @@ RunService:BindToRenderStep(POST_RENDER_BIND, Enum.RenderPriority.Camera.Value +
     camera.CFrame = modified
 end)
 
---// Unlock infinite camera zoom-out distance
+--// Unlock infinite camera zoom-out distance and bind character sway across respawns
 if player then
     local updatingMaxZoom = false
     local function applyMaxZoom()
@@ -202,6 +321,9 @@ if player then
 
     applyMaxZoom()
     player:GetPropertyChangedSignal("CameraMaxZoomDistance"):Connect(applyMaxZoom)
+
+    bindCharacter(player.Character)
+    player.CharacterAdded:Connect(bindCharacter)
 end
 
 --// Handle initial camera and camera replacement
