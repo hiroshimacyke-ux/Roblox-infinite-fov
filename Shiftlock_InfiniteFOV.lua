@@ -29,6 +29,11 @@ for _, id in ipairs({ LEGACY_SHIFTLOCK_ID, SCRIPT_ID }) do
     end
 end
 
+-- Unbind any legacy standalone render steps (e.g. older sway-enabled InfiniteFOV_170.lua runs)
+for _, legacyBind in ipairs({ "InfiniteFOV_Restore", "InfiniteFOV_Apply", "ShiftLock_Sync" }) do
+    pcall(function() RunService:UnbindFromRenderStep(legacyBind) end)
+end
+
 local Janitor = { Connections = {}, Instances = {}, RenderSteps = {}, Actions = {}, Cleanups = {} }
 function Janitor:AddConnection(conn) table.insert(self.Connections, conn) return conn end
 function Janitor:AddInstance(ins) table.insert(self.Instances, ins) return ins end
