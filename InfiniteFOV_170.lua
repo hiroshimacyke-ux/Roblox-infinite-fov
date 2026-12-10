@@ -34,15 +34,23 @@ local function applyEngineFOV()
     end
 end
 
+local function restoreCameraCFrame(targetCamera)
+    if targetCamera and lastScaledCFrame and targetCamera.CFrame == lastScaledCFrame then
+        targetCamera.CFrame = lastUnscaledCFrame
+    end
+    lastUnscaledCFrame = nil
+    lastScaledCFrame = nil
+end
+
 local function bindCamera(newCamera)
     if fovConn then
         fovConn:Disconnect()
         fovConn = nil
     end
 
+    restoreCameraCFrame(camera)
+
     camera = newCamera
-    lastUnscaledCFrame = nil
-    lastScaledCFrame = nil
 
     if not camera then
         return
@@ -74,11 +82,7 @@ end)
 
 --// Restore unscaled CFrame before CameraModule runs so it reads an orthonormal matrix
 RunService:BindToRenderStep(PRE_RENDER_BIND, Enum.RenderPriority.Camera.Value - 1, function()
-    if camera and lastScaledCFrame and camera.CFrame == lastScaledCFrame then
-        camera.CFrame = lastUnscaledCFrame
-    end
-    lastUnscaledCFrame = nil
-    lastScaledCFrame = nil
+    restoreCameraCFrame(camera)
 end)
 
 --// Extend FOV past Roblox's 120-degree FieldOfView cap via camera CFrame projection scaling
