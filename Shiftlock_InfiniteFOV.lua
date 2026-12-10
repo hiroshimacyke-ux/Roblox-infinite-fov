@@ -29,6 +29,11 @@ for _, id in ipairs({ LEGACY_SHIFTLOCK_ID, SCRIPT_ID }) do
     end
 end
 
+-- Unbind any legacy standalone render steps (e.g. older sway-enabled InfiniteFOV_170.lua runs)
+for _, legacyBind in ipairs({ "InfiniteFOV_Restore", "InfiniteFOV_Apply", "ShiftLock_Sync" }) do
+    pcall(function() RunService:UnbindFromRenderStep(legacyBind) end)
+end
+
 local Janitor = { Connections = {}, Instances = {}, RenderSteps = {}, Actions = {}, Cleanups = {} }
 function Janitor:AddConnection(conn) table.insert(self.Connections, conn) return conn end
 function Janitor:AddInstance(ins) table.insert(self.Instances, ins) return ins end
@@ -143,6 +148,7 @@ end
 local ShiftLockGui = Instance.new("ScreenGui")
 ShiftLockGui.Name = "ShiftLock_V1_Refined"
 ShiftLockGui.ResetOnSpawn = false
+ShiftLockGui.DisplayOrder = 10
 ShiftLockGui.Parent = PlayerGui
 Janitor:AddInstance(ShiftLockGui)
 
@@ -153,6 +159,7 @@ LockButton.AnchorPoint = Vector2.new(0.5, 0.5)
 LockButton.Position = UDim2.new(0.83, 0, 0.83, 0)
 LockButton.Size = UDim2.new(0.045, 0, 0.045, 0)
 LockButton.BackgroundTransparency = 1
+LockButton.ZIndex = 10
 LockButton.Image = "rbxasset://textures/ui/mouseLock_off@2x.png"
 
 local UIAspect = Instance.new("UIAspectRatioConstraint")
@@ -335,8 +342,22 @@ Janitor:AddRenderStep(POST_RENDER_BIND)
 -- =============================================================================
 -- 5. Device UI, Input, Zoom & Camera Bindings
 -- =============================================================================
+local function isTouchDevice(lastInputType)
+    if lastInputType == Enum.UserInputType.Touch then
+        return true
+    end
+    if lastInputType == Enum.UserInputType.Keyboard
+        or lastInputType == Enum.UserInputType.MouseMovement
+        or lastInputType == Enum.UserInputType.MouseButton1
+        or lastInputType == Enum.UserInputType.MouseButton2
+        or lastInputType == Enum.UserInputType.MouseWheel then
+        return false
+    end
+    return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+end
+
 local function UpdateDeviceUI(lastInputType)
-    isMobile = (lastInputType == Enum.UserInputType.Touch)
+    isMobile = isTouchDevice(lastInputType)
     pcall(function() LocalPlayer.DevEnableMouseLock = false end)
 
     if isMobile then
@@ -387,7 +408,7 @@ Janitor:AddConnection(UserInputService.InputBegan:Connect(function(input, gpe)
     end
 end))
 
-Janitor:AddConnection(LockButton.MouseButton1Click:Connect(function()
+Janitor:AddConnection(LockButton.Activated:Connect(function()
     if isMobile then
         ToggleShiftLock()
     end
