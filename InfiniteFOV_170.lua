@@ -1,4 +1,5 @@
 --// Services
+local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 
@@ -8,11 +9,13 @@ local MAX_FOV = 170
 local ENGINE_MAX_FOV = 120
 local MAX_SAFE_FOV = 179
 local STEP = 5
+local MAX_ZOOM_DISTANCE = math.huge
 
 local PRE_RENDER_BIND = "InfiniteFOV_Restore"
 local POST_RENDER_BIND = "InfiniteFOV_Apply"
 
 --// State
+local player = Players.LocalPlayer
 local camera = workspace.CurrentCamera
 local currentFOV = math.clamp(camera and camera.FieldOfView or MIN_FOV, MIN_FOV, MAX_FOV)
 local fovConn
@@ -103,6 +106,24 @@ RunService:BindToRenderStep(POST_RENDER_BIND, Enum.RenderPriority.Camera.Value +
         camera.CFrame = scaled
     end
 end)
+
+--// Unlock infinite camera zoom-out distance
+if player then
+    local updatingMaxZoom = false
+    local function applyMaxZoom()
+        if updatingMaxZoom then
+            return
+        end
+        if player.CameraMaxZoomDistance < MAX_ZOOM_DISTANCE then
+            updatingMaxZoom = true
+            player.CameraMaxZoomDistance = MAX_ZOOM_DISTANCE
+            updatingMaxZoom = false
+        end
+    end
+
+    applyMaxZoom()
+    player:GetPropertyChangedSignal("CameraMaxZoomDistance"):Connect(applyMaxZoom)
+end
 
 --// Handle initial camera and camera replacement
 bindCamera(camera)
