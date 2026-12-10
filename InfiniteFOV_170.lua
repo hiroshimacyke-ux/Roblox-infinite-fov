@@ -1,18 +1,59 @@
 --// Services
-local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-
---// Player and camera
-local player = Players.LocalPlayer
-local camera = workspace.CurrentCamera
 
 --// Settings
 local MIN_FOV = 70
 local MAX_FOV = 170
+local ENGINE_MAX_FOV = 120
+local MAX_SAFE_FOV = 179
 local STEP = 5
 
---// Current FOV
-local currentFOV = camera.FieldOfView
+local PRE_RENDER_BIND = "InfiniteFOV_Restore"
+local POST_RENDER_BIND = "InfiniteFOV_Apply"
+
+--// State
+local camera = workspace.CurrentCamera
+local currentFOV = math.clamp(camera and camera.FieldOfView or MIN_FOV, MIN_FOV, MAX_FOV)
+local fovConn
+local lastUnscaledCFrame
+local lastScaledCFrame
+
+local function getTargetEngineFOV()
+    return math.clamp(currentFOV, 1, ENGINE_MAX_FOV)
+end
+
+local function applyEngineFOV()
+    if not camera then
+        return
+    end
+
+    local targetEngineFOV = getTargetEngineFOV()
+    if math.abs(camera.FieldOfView - targetEngineFOV) > 1e-4 then
+        camera.FieldOfView = targetEngineFOV
+    end
+end
+
+local function bindCamera(newCamera)
+    if fovConn then
+        fovConn:Disconnect()
+        fovConn = nil
+    end
+
+    camera = newCamera
+    lastUnscaledCFrame = nil
+    lastScaledCFrame = nil
+
+    if not camera then
+        return
+    end
+
+    applyEngineFOV()
+
+    fovConn = camera:GetPropertyChangedSignal("FieldOfView"):Connect(function()
+        applyEngineFOV()
+    end)
+end
 
 --// Mouse wheel zoom
 UserInputService.InputChanged:Connect(function(input, processed)
@@ -27,27 +68,40 @@ UserInputService.InputChanged:Connect(function(input, processed)
             MAX_FOV
         )
 
-        camera.FieldOfView = currentFOV
+        applyEngineFOV()
     end
 end)
 
---// Keep the selected FOV if another local script changes it
-camera:GetPropertyChangedSignal("FieldOfView"):Connect(function()
-    if camera.FieldOfView ~= currentFOV then
-        camera.FieldOfView = currentFOV
+--// Restore unscaled CFrame before CameraModule runs so it reads an orthonormal matrix
+RunService:BindToRenderStep(PRE_RENDER_BIND, Enum.RenderPriority.Camera.Value - 1, function()
+    if camera and lastScaledCFrame and camera.CFrame == lastScaledCFrame then
+        camera.CFrame = lastUnscaledCFrame
+    end
+    lastUnscaledCFrame = nil
+    lastScaledCFrame = nil
+end)
+
+--// Extend FOV past Roblox's 120-degree FieldOfView cap via camera CFrame projection scaling
+RunService:BindToRenderStep(POST_RENDER_BIND, Enum.RenderPriority.Camera.Value + 1, function()
+    if not camera then
+        return
+    end
+
+    applyEngineFOV()
+
+    if currentFOV > ENGINE_MAX_FOV then
+        local effectiveFOV = math.min(currentFOV, MAX_SAFE_FOV)
+        local scale = math.tan(math.rad(effectiveFOV * 0.5)) / math.tan(math.rad(ENGINE_MAX_FOV * 0.5))
+        local unscaled = camera.CFrame
+        local scaled = unscaled * CFrame.new(0, 0, 0, scale, 0, 0, 0, scale, 0, 0, 0, 1)
+        lastUnscaledCFrame = unscaled
+        lastScaledCFrame = scaled
+        camera.CFrame = scaled
     end
 end)
 
---// Handle camera replacement
+--// Handle initial camera and camera replacement
+bindCamera(camera)
 workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-    camera = workspace.CurrentCamera
-    if camera then
-        camera.FieldOfView = currentFOV
-
-        camera:GetPropertyChangedSignal("FieldOfView"):Connect(function()
-            if camera and camera.FieldOfView ~= currentFOV then
-                camera.FieldOfView = currentFOV
-            end
-        end)
-    end
+    bindCamera(workspace.CurrentCamera)
 end)
