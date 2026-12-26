@@ -186,12 +186,75 @@ local function resetPlayerParts(player)
     end
 end
 
+local COLLISION_SKIN = 0.03
+local MAX_CAST_SIZE = 512
+local MAX_CAST_DIST = 1024
+
+local function castShape(pos, rot, castSize, isBall, radius, sweep, params)
+    local hit
+    if isBall then
+        hit = workspace:Spherecast(pos, radius, sweep, params)
+    else
+        hit = workspace:Blockcast(CFrame.new(pos) * rot, castSize, sweep, params)
+    end
+    if not hit then
+        hit = workspace:Raycast(pos, sweep, params)
+    end
+    return hit
+end
+
+local function resolveCollision(player, part, fromPos, targetPos, rot)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = player.Character and { part, player.Character } or { part }
+    params.RespectCanCollide = true
+    params.IgnoreWater = true
+
+    local size = part.Size
+    local isBall = part:IsA("Part") and part.Shape == Enum.PartType.Ball
+    local radius = math.clamp(math.min(size.X, size.Y, size.Z) * 0.5 - COLLISION_SKIN, 0.05, MAX_CAST_SIZE)
+    local castSize = Vector3.new(
+        math.clamp(size.X - COLLISION_SKIN, 0.05, MAX_CAST_SIZE),
+        math.clamp(size.Y - COLLISION_SKIN, 0.05, MAX_CAST_SIZE),
+        math.clamp(size.Z - COLLISION_SKIN, 0.05, MAX_CAST_SIZE)
+    )
+
+    local pos = fromPos
+    local remaining = targetPos - fromPos
+
+    for _ = 1, 3 do
+        local dist = remaining.Magnitude
+        if dist < 1e-4 then break end
+        local dir = remaining / dist
+        local sweep = dir * math.min(dist, MAX_CAST_DIST)
+        local hit = castShape(pos, rot, castSize, isBall, radius, sweep, params)
+        if not hit then
+            pos = pos + sweep
+            remaining = remaining - sweep
+            if remaining.Magnitude < 1e-4 then break end
+        else
+            local safeDist = math.max(hit.Distance - COLLISION_SKIN, 0)
+            pos = pos + dir * safeDist
+            local leftover = remaining - dir * safeDist
+            local intoSurface = leftover:Dot(hit.Normal)
+            if intoSurface < 0 then
+                remaining = leftover - hit.Normal * intoSurface
+            else
+                break
+            end
+        end
+    end
+
+    return pos
+end
+
 RunService.Heartbeat:Connect(function(dt)
     for player, g in pairs(grabs) do
         if not player.Parent or not g.part.Parent or not hasToolEquipped(player) then
             endGrab(player, true)
         else
-            local newPos = g.part.Position:Lerp(g.targetPos, math.clamp(dt * 25, 0, 1))
+            local desiredPos = g.lastPos:Lerp(g.targetPos, math.clamp(dt * 25, 0, 1))
+            local newPos = resolveCollision(player, g.part, g.lastPos, desiredPos, g.rot)
             if dt > 0 then
                 g.vel = (newPos - g.lastPos) / dt
             end
