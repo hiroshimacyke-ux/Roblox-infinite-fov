@@ -272,10 +272,37 @@ roundButton("RESET", "Put everything back", 40, function()
 end)
 
 -- ===================== Backpack Tool =====================
+local toolConns = {}
+local createdTool = false
+
+local function disconnectToolConns()
+    for _, c in ipairs(toolConns) do
+        c:Disconnect()
+    end
+    toolConns = {}
+end
+
+local function bindTool(tool, owned)
+    disconnectToolConns()
+    currentTool = tool
+    createdTool = owned
+    table.insert(toolConns, tool.Equipped:Connect(function()
+        setEnabled(true)
+    end))
+    table.insert(toolConns, tool.Unequipped:Connect(function()
+        setEnabled(false)
+    end))
+    if LocalPlayer.Character and tool.Parent == LocalPlayer.Character then
+        setEnabled(true)
+    end
+end
+
 local function giveTool()
     local backpack = LocalPlayer:WaitForChild("Backpack")
     local char = LocalPlayer.Character
-    if backpack:FindFirstChild(TOOL_NAME) or (char and char:FindFirstChild(TOOL_NAME)) then
+    local existing = (char and char:FindFirstChild(TOOL_NAME)) or backpack:FindFirstChild(TOOL_NAME)
+    if existing and existing:IsA("Tool") then
+        bindTool(existing, false)
         return
     end
     local tool = Instance.new("Tool")
@@ -283,14 +310,8 @@ local function giveTool()
     tool.RequiresHandle = false
     tool.CanBeDropped = false
     tool.ToolTip = "Touch or click a part to drag it"
-    tool.Equipped:Connect(function()
-        setEnabled(true)
-    end)
-    tool.Unequipped:Connect(function()
-        setEnabled(false)
-    end)
+    bindTool(tool, true)
     tool.Parent = backpack
-    currentTool = tool
 end
 
 giveTool()
@@ -306,7 +327,8 @@ _G.DragPartsCleanup = function()
     inputChangedConn:Disconnect()
     inputEndedConn:Disconnect()
     charAddedConn:Disconnect()
-    if currentTool and currentTool.Parent then
+    disconnectToolConns()
+    if createdTool and currentTool and currentTool.Parent then
         currentTool:Destroy()
     end
     resetAll()
