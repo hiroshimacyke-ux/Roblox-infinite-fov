@@ -1,0 +1,227 @@
+-- Drag Parts: touch (or click) a part to unanchor it, then drag it around.
+-- Mobile and PC. The part you are touching is highlighted while you hold it.
+-- Three round buttons on the left side of the screen:
+--   GRAB   turn the tool on / off (when it is off, touches work normally)
+--   FREEZE when ON, a part is anchored again where you let go (to place things); when OFF it falls
+--   RESET  puts every part you moved back where it was and re-anchors it
+-- Note: this changes things on YOUR screen only; other players do not see it.
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local ContextActionService = game:GetService("ContextActionService")
+local LocalPlayer = Players.LocalPlayer
+local isMobile = UserInputService.TouchEnabled
+
+-- running the script again replaces the old one
+if _G.DragPartsCleanup then
+    pcall(_G.DragPartsCleanup)
+end
+
+local enabled = false
+local freeze = false
+local touched = {}  -- part -> { anchored = bool, cf = CFrame }  (for RESET)
+local grab = nil    -- the part being dragged right now
+
+-- lets this client simulate the parts it unanchors
+pcall(function() sethiddenproperty(LocalPlayer, "SimulationRadius", math.huge) end)
+pcall(function() sethiddenproperty(LocalPlayer, "MaxSimulationRadius", math.huge) end)
+
+-- ===================== picking and dragging =====================
+local function pickPart(screenPos)
+    local cam = workspace.CurrentCamera
+    if not cam then return nil end
+    local ray = cam:ScreenPointToRay(screenPos.X, screenPos.Y)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = LocalPlayer.Character and { LocalPlayer.Character } or {}
+    local result = workspace:Raycast(ray.Origin, ray.Direction * 3000, params)
+    if not result then return nil end
+    local part = result.Instance
+    if part:IsA("Terrain") or not part:IsA("BasePart") then return nil end
+    -- leave players and NPCs alone
+    local model = part:FindFirstAncestorOfClass("Model")
+    if model and model:FindFirstChildOfClass("Humanoid") then return nil end
+    return part, result.Position, ray
+end
+
+local function beginGrab(input)
+    if grab then return false end
+    local part, hitPos, ray = pickPart(input.Position)
+    if not part then return false end
+    if not touched[part] then
+        touched[part] = { anchored = part.Anchored, cf = part.CFrame }
+    end
+    part.Anchored = false
+
+    local hl = Instance.new("Highlight")
+    hl.Name = "DragHighlight"
+    hl.Adornee = part
+    hl.FillColor = Color3.fromRGB(0, 170, 255)
+    hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+    hl.FillTransparency = 0.4
+    hl.OutlineTransparency = 0
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Parent = part
+
+    local bp = Instance.new("BodyPosition")
+    bp.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+    bp.P = 30000
+    bp.D = 1500
+    bp.Position = part.Position
+    bp.Parent = part
+
+    grab = {
+        part = part,
+        hl = hl,
+        bp = bp,
+        input = input,
+        pos = input.Position,
+        dist = (hitPos - ray.Origin).Magnitude, -- keep the part at the same distance from the camera
+        offset = part.Position - hitPos,        -- and keep the spot you touched under your finger
+    }
+    return true
+end
+
+local function endGrab()
+    if not grab then return end
+    local g = grab
+    grab = nil
+    if g.bp then g.bp:Destroy() end
+    if g.hl then g.hl:Destroy() end
+    if freeze and g.part.Parent then
+        g.part.AssemblyLinearVelocity = Vector3.zero
+        g.part.AssemblyAngularVelocity = Vector3.zero
+        g.part.Anchored = true
+    end
+end
+
+local renderConn = RunService.RenderStepped:Connect(function()
+    if grab then
+        if not grab.part.Parent then
+            grab = nil
+            return
+        end
+        local cam = workspace.CurrentCamera
+        local ray = cam:ScreenPointToRay(grab.pos.X, grab.pos.Y)
+        grab.bp.Position = ray.Origin + ray.Direction * grab.dist + grab.offset
+    end
+end)
+
+local function onInput(_, state, input)
+    local isMouseMove = input.UserInputType == Enum.UserInputType.MouseMovement
+    if state == Enum.UserInputState.Begin then
+        if beginGrab(input) then return Enum.ContextActionResult.Sink end
+    elseif state == Enum.UserInputState.Change then
+        if grab then
+            if isMouseMove or input == grab.input then
+                grab.pos = input.Position
+            end
+            if input == grab.input then return Enum.ContextActionResult.Sink end
+        end
+    elseif state == Enum.UserInputState.End or state == Enum.UserInputState.Cancel then
+        if grab and input == grab.input then
+            endGrab()
+            return Enum.ContextActionResult.Sink
+        end
+    end
+    return Enum.ContextActionResult.Pass
+end
+
+local function setEnabled(value)
+    enabled = value
+    if value then
+        ContextActionService:BindActionAtPriority("DragParts", onInput, false,
+            Enum.ContextActionPriority.High.Value,
+            Enum.UserInputType.Touch, Enum.UserInputType.MouseButton1, Enum.UserInputType.MouseMovement)
+    else
+        ContextActionService:UnbindAction("DragParts")
+        endGrab()
+    end
+end
+
+local function resetAll()
+    endGrab()
+    for part, data in pairs(touched) do
+        if part.Parent then
+            part.AssemblyLinearVelocity = Vector3.zero
+            part.AssemblyAngularVelocity = Vector3.zero
+            part.CFrame = data.cf
+            part.Anchored = data.anchored
+        end
+    end
+    touched = {}
+end
+
+-- ===================== the three round buttons =====================
+local gui = Instance.new("ScreenGui")
+gui.Name = "DragPartsButtons"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 100
+local okParent = pcall(function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
+if not okParent or not gui.Parent then gui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+
+local SIZE = isMobile and 58 or 52
+local OFF_COLOR = Color3.fromRGB(35, 35, 35)
+local ON_COLOR = Color3.fromRGB(60, 140, 80)
+
+local function roundButton(text, caption, yOffset, callback)
+    local btn = Instance.new("TextButton")
+    btn.AnchorPoint = Vector2.new(0, 0.5)
+    btn.Position = UDim2.new(0, 14, 0.5, yOffset)
+    btn.Size = UDim2.fromOffset(SIZE, SIZE)
+    btn.AutoButtonColor = false
+    btn.BackgroundColor3 = OFF_COLOR
+    btn.BackgroundTransparency = 0.4
+    btn.BorderSizePixel = 0
+    btn.Text = text
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 13
+    btn.Parent = gui
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.new(1, 1, 1)
+    stroke.Transparency = 0.6
+    stroke.Thickness = 2
+    stroke.Parent = btn
+    local cap = Instance.new("TextLabel")
+    cap.BackgroundTransparency = 1
+    cap.AnchorPoint = Vector2.new(0.5, 0)
+    cap.Position = UDim2.new(0.5, 0, 1, 1)
+    cap.Size = UDim2.fromOffset(SIZE + 20, 13)
+    cap.Text = caption
+    cap.TextColor3 = Color3.new(1, 1, 1)
+    cap.TextTransparency = 0.2
+    cap.TextStrokeTransparency = 0.5
+    cap.Font = Enum.Font.GothamMedium
+    cap.TextSize = 11
+    cap.Parent = btn
+    btn.Activated:Connect(function() callback(btn) end)
+    return btn
+end
+
+local function paint(btn, on)
+    btn.BackgroundColor3 = on and ON_COLOR or OFF_COLOR
+    btn.BackgroundTransparency = on and 0.2 or 0.4
+end
+
+roundButton("GRAB", "Drag parts", -80, function(btn)
+    setEnabled(not enabled)
+    paint(btn, enabled)
+end)
+roundButton("FREEZE", "Stay where dropped", 0, function(btn)
+    freeze = not freeze
+    paint(btn, freeze)
+end)
+roundButton("RESET", "Put everything back", 80, function()
+    resetAll()
+end)
+
+_G.DragPartsCleanup = function()
+    setEnabled(false)
+    renderConn:Disconnect()
+    resetAll()
+    gui:Destroy()
+    _G.DragPartsCleanup = nil
+end
