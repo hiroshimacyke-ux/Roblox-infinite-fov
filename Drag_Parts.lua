@@ -1,10 +1,10 @@
--- Drag Parts: touch (or click) a part to unanchor it, then drag it around.
--- Mobile and PC. The part you are touching is highlighted while you hold it.
--- Three round buttons on the left side of the screen:
---   GRAB   turn the tool on / off (when it is off, touches work normally)
---   FREEZE when ON (default), a part is anchored again where you let go (to place things); when OFF it falls
+-- Drag Parts Tool: adds a "Drag Parts" Tool to your Backpack (inventory).
+-- Equip the tool, then touch (or click) a part to unanchor and drag it around.
+-- Mobile and PC. The part you are holding is highlighted blue while you drag it.
+-- Two round buttons appear on the left side while the tool is equipped:
+--   FREEZE when ON (default), a part is anchored where you let go; when OFF it falls
 --   RESET  puts every part you moved back where it was and re-anchors it
--- Note: this changes things on YOUR screen only; other players do not see it.
+-- Note: runs client-side (only you see the changes).
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -18,10 +18,12 @@ if _G.DragPartsCleanup then
     pcall(_G.DragPartsCleanup)
 end
 
+local TOOL_NAME = "Drag Parts"
 local enabled = false
 local freeze = true
-local touched = {}  -- part -> { anchored = bool, cf = CFrame }  (for RESET)
+local touched = {}  -- part -> { anchored = bool, cf = CFrame, joints = {Instance} }  (for RESET)
 local grab = nil    -- the part being dragged right now
+local currentTool = nil
 
 -- lets this client simulate the parts it unanchors
 pcall(function() sethiddenproperty(LocalPlayer, "SimulationRadius", math.huge) end)
@@ -57,7 +59,7 @@ local function detachJoints(part)
 end
 
 local function beginGrab(input)
-    if grab then return false end
+    if not enabled or grab then return false end
     local part, hitPos, ray = pickPart(input.Position)
     if not part then return false end
     local disabledJoints = detachJoints(part)
@@ -173,41 +175,12 @@ local function onInput(_, state, input)
     return Enum.ContextActionResult.Pass
 end
 
-local function setEnabled(value)
-    enabled = value
-    if value then
-        ContextActionService:BindActionAtPriority("DragParts", onInput, false,
-            Enum.ContextActionPriority.High.Value,
-            Enum.UserInputType.Touch, Enum.UserInputType.MouseButton1, Enum.UserInputType.MouseMovement)
-    else
-        ContextActionService:UnbindAction("DragParts")
-        endGrab()
-    end
-end
-
-local function resetAll()
-    endGrab()
-    for part, data in pairs(touched) do
-        if part.Parent then
-            part.AssemblyLinearVelocity = Vector3.zero
-            part.AssemblyAngularVelocity = Vector3.zero
-            part.CFrame = data.cf
-            part.Anchored = data.anchored
-            for _, j in ipairs(data.joints) do
-                if j.Parent then
-                    j.Enabled = true
-                end
-            end
-        end
-    end
-    touched = {}
-end
-
--- ===================== the three round buttons =====================
+-- ===================== FREEZE and RESET buttons (shown when equipped) =====================
 local gui = Instance.new("ScreenGui")
 gui.Name = "DragPartsButtons"
 gui.ResetOnSpawn = false
 gui.DisplayOrder = 100
+gui.Enabled = false
 local okParent = pcall(function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
 if not okParent or not gui.Parent then gui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
 
@@ -256,17 +229,96 @@ local function paint(btn, on)
     btn.BackgroundTransparency = on and 0.2 or 0.4
 end
 
-roundButton("GRAB", "Drag parts", -80, function(btn)
-    setEnabled(not enabled)
-    paint(btn, enabled)
-end)
-local freezeBtn = roundButton("FREEZE", "Stay where dropped", 0, function(btn)
+local function setEnabled(value)
+    if enabled == value then return end
+    enabled = value
+    gui.Enabled = value
+    if value then
+        ContextActionService:BindActionAtPriority("DragParts", onInput, false,
+            Enum.ContextActionPriority.High.Value,
+            Enum.UserInputType.Touch, Enum.UserInputType.MouseButton1, Enum.UserInputType.MouseMovement)
+    else
+        ContextActionService:UnbindAction("DragParts")
+        endGrab()
+    end
+end
+
+local function resetAll()
+    endGrab()
+    for part, data in pairs(touched) do
+        if part.Parent then
+            part.AssemblyLinearVelocity = Vector3.zero
+            part.AssemblyAngularVelocity = Vector3.zero
+            part.CFrame = data.cf
+            part.Anchored = data.anchored
+            for _, j in ipairs(data.joints) do
+                if j.Parent then
+                    j.Enabled = true
+                end
+            end
+        end
+    end
+    touched = {}
+end
+
+local freezeBtn = roundButton("FREEZE", "Stay where dropped", -40, function(btn)
     freeze = not freeze
     paint(btn, freeze)
 end)
 paint(freezeBtn, freeze)
-roundButton("RESET", "Put everything back", 80, function()
+
+roundButton("RESET", "Put everything back", 40, function()
     resetAll()
+end)
+
+-- ===================== Backpack Tool =====================
+local toolConns = {}
+local createdTool = false
+
+local function disconnectToolConns()
+    for _, c in ipairs(toolConns) do
+        c:Disconnect()
+    end
+    toolConns = {}
+end
+
+local function bindTool(tool, owned)
+    disconnectToolConns()
+    currentTool = tool
+    createdTool = owned
+    table.insert(toolConns, tool.Equipped:Connect(function()
+        setEnabled(true)
+    end))
+    table.insert(toolConns, tool.Unequipped:Connect(function()
+        setEnabled(false)
+    end))
+    if LocalPlayer.Character and tool.Parent == LocalPlayer.Character then
+        setEnabled(true)
+    end
+end
+
+local function giveTool()
+    local backpack = LocalPlayer:WaitForChild("Backpack")
+    local char = LocalPlayer.Character
+    local existing = (char and char:FindFirstChild(TOOL_NAME)) or backpack:FindFirstChild(TOOL_NAME)
+    if existing and existing:IsA("Tool") then
+        bindTool(existing, false)
+        return
+    end
+    local tool = Instance.new("Tool")
+    tool.Name = TOOL_NAME
+    tool.RequiresHandle = false
+    tool.CanBeDropped = false
+    tool.ToolTip = "Touch or click a part to drag it"
+    bindTool(tool, true)
+    tool.Parent = backpack
+end
+
+giveTool()
+
+local charAddedConn = LocalPlayer.CharacterAdded:Connect(function()
+    setEnabled(false)
+    task.defer(giveTool)
 end)
 
 _G.DragPartsCleanup = function()
@@ -274,6 +326,11 @@ _G.DragPartsCleanup = function()
     renderConn:Disconnect()
     inputChangedConn:Disconnect()
     inputEndedConn:Disconnect()
+    charAddedConn:Disconnect()
+    disconnectToolConns()
+    if createdTool and currentTool and currentTool.Parent then
+        currentTool:Destroy()
+    end
     resetAll()
     gui:Destroy()
     _G.DragPartsCleanup = nil
