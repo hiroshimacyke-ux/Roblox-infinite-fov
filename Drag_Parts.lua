@@ -2,7 +2,7 @@
 -- Mobile and PC. The part you are touching is highlighted while you hold it.
 -- Three round buttons on the left side of the screen:
 --   GRAB   turn the tool on / off (when it is off, touches work normally)
---   FREEZE when ON, a part is anchored again where you let go (to place things); when OFF it falls
+--   FREEZE when ON (default), a part is anchored again where you let go (to place things); when OFF it falls
 --   RESET  puts every part you moved back where it was and re-anchors it
 -- Note: this changes things on YOUR screen only; other players do not see it.
 
@@ -19,7 +19,7 @@ if _G.DragPartsCleanup then
 end
 
 local enabled = false
-local freeze = false
+local freeze = true
 local touched = {}  -- part -> { anchored = bool, cf = CFrame }  (for RESET)
 local grab = nil    -- the part being dragged right now
 
@@ -210,10 +210,11 @@ roundButton("GRAB", "Drag parts", -80, function(btn)
     setEnabled(not enabled)
     paint(btn, enabled)
 end)
-roundButton("FREEZE", "Stay where dropped", 0, function(btn)
+local freezeBtn = roundButton("FREEZE", "Stay where dropped", 0, function(btn)
     freeze = not freeze
     paint(btn, freeze)
 end)
+paint(freezeBtn, freeze)
 roundButton("RESET", "Put everything back", 80, function()
     resetAll()
 end)
