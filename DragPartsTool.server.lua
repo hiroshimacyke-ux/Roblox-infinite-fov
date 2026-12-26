@@ -187,6 +187,21 @@ local function resetPlayerParts(player)
 end
 
 local COLLISION_SKIN = 0.03
+local MAX_CAST_SIZE = 512
+local MAX_CAST_DIST = 1024
+
+local function castShape(pos, rot, castSize, isBall, radius, sweep, params)
+    local hit
+    if isBall then
+        hit = workspace:Spherecast(pos, radius, sweep, params)
+    else
+        hit = workspace:Blockcast(CFrame.new(pos) * rot, castSize, sweep, params)
+    end
+    if not hit then
+        hit = workspace:Raycast(pos, sweep, params)
+    end
+    return hit
+end
 
 local function resolveCollision(player, part, fromPos, targetPos, rot)
     local params = RaycastParams.new()
@@ -196,10 +211,12 @@ local function resolveCollision(player, part, fromPos, targetPos, rot)
     params.IgnoreWater = true
 
     local size = part.Size
+    local isBall = part:IsA("Part") and part.Shape == Enum.PartType.Ball
+    local radius = math.clamp(math.min(size.X, size.Y, size.Z) * 0.5 - COLLISION_SKIN, 0.05, MAX_CAST_SIZE)
     local castSize = Vector3.new(
-        math.max(size.X - COLLISION_SKIN, 0.05),
-        math.max(size.Y - COLLISION_SKIN, 0.05),
-        math.max(size.Z - COLLISION_SKIN, 0.05)
+        math.clamp(size.X - COLLISION_SKIN, 0.05, MAX_CAST_SIZE),
+        math.clamp(size.Y - COLLISION_SKIN, 0.05, MAX_CAST_SIZE),
+        math.clamp(size.Z - COLLISION_SKIN, 0.05, MAX_CAST_SIZE)
     )
 
     local pos = fromPos
@@ -208,20 +225,23 @@ local function resolveCollision(player, part, fromPos, targetPos, rot)
     for _ = 1, 3 do
         local dist = remaining.Magnitude
         if dist < 1e-4 then break end
-        local hit = workspace:Blockcast(CFrame.new(pos) * rot, castSize, remaining, params)
-        if not hit then
-            pos = pos + remaining
-            break
-        end
         local dir = remaining / dist
-        local safeDist = math.max(hit.Distance - COLLISION_SKIN, 0)
-        pos = pos + dir * safeDist
-        local leftover = remaining - dir * safeDist
-        local intoSurface = leftover:Dot(hit.Normal)
-        if intoSurface < 0 then
-            remaining = leftover - hit.Normal * intoSurface
+        local sweep = dir * math.min(dist, MAX_CAST_DIST)
+        local hit = castShape(pos, rot, castSize, isBall, radius, sweep, params)
+        if not hit then
+            pos = pos + sweep
+            remaining = remaining - sweep
+            if remaining.Magnitude < 1e-4 then break end
         else
-            break
+            local safeDist = math.max(hit.Distance - COLLISION_SKIN, 0)
+            pos = pos + dir * safeDist
+            local leftover = remaining - dir * safeDist
+            local intoSurface = leftover:Dot(hit.Normal)
+            if intoSurface < 0 then
+                remaining = leftover - hit.Normal * intoSurface
+            else
+                break
+            end
         end
     end
 
