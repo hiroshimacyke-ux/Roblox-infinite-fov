@@ -119,6 +119,48 @@ local function endGrab()
     end
 end
 
+local COLLISION_SKIN = 0.03
+
+local function resolveCollision(part, fromPos, targetPos, rot)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = LocalPlayer.Character and { part, LocalPlayer.Character } or { part }
+    params.RespectCanCollide = true
+    params.IgnoreWater = true
+
+    local size = part.Size
+    local castSize = Vector3.new(
+        math.max(size.X - COLLISION_SKIN, 0.05),
+        math.max(size.Y - COLLISION_SKIN, 0.05),
+        math.max(size.Z - COLLISION_SKIN, 0.05)
+    )
+
+    local pos = fromPos
+    local remaining = targetPos - fromPos
+
+    for _ = 1, 3 do
+        local dist = remaining.Magnitude
+        if dist < 1e-4 then break end
+        local hit = workspace:Blockcast(CFrame.new(pos) * rot, castSize, remaining, params)
+        if not hit then
+            pos = pos + remaining
+            break
+        end
+        local dir = remaining / dist
+        local safeDist = math.max(hit.Distance - COLLISION_SKIN, 0)
+        pos = pos + dir * safeDist
+        local leftover = remaining - dir * safeDist
+        local intoSurface = leftover:Dot(hit.Normal)
+        if intoSurface < 0 then
+            remaining = leftover - hit.Normal * intoSurface
+        else
+            break
+        end
+    end
+
+    return pos
+end
+
 local renderConn = RunService.RenderStepped:Connect(function(dt)
     if grab then
         if not grab.part.Parent then
@@ -130,7 +172,8 @@ local renderConn = RunService.RenderStepped:Connect(function(dt)
         if not cam then return end
         local ray = cam:ScreenPointToRay(grab.pos.X, grab.pos.Y)
         local targetPos = ray.Origin + ray.Direction * grab.dist + grab.offset
-        local newPos = grab.part.Position:Lerp(targetPos, math.clamp(dt * 25, 0, 1))
+        local desiredPos = grab.lastPos:Lerp(targetPos, math.clamp(dt * 25, 0, 1))
+        local newPos = resolveCollision(grab.part, grab.lastPos, desiredPos, grab.rot)
         if dt > 0 then
             grab.vel = (newPos - grab.lastPos) / dt
         end

@@ -186,12 +186,55 @@ local function resetPlayerParts(player)
     end
 end
 
+local COLLISION_SKIN = 0.03
+
+local function resolveCollision(player, part, fromPos, targetPos, rot)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = player.Character and { part, player.Character } or { part }
+    params.RespectCanCollide = true
+    params.IgnoreWater = true
+
+    local size = part.Size
+    local castSize = Vector3.new(
+        math.max(size.X - COLLISION_SKIN, 0.05),
+        math.max(size.Y - COLLISION_SKIN, 0.05),
+        math.max(size.Z - COLLISION_SKIN, 0.05)
+    )
+
+    local pos = fromPos
+    local remaining = targetPos - fromPos
+
+    for _ = 1, 3 do
+        local dist = remaining.Magnitude
+        if dist < 1e-4 then break end
+        local hit = workspace:Blockcast(CFrame.new(pos) * rot, castSize, remaining, params)
+        if not hit then
+            pos = pos + remaining
+            break
+        end
+        local dir = remaining / dist
+        local safeDist = math.max(hit.Distance - COLLISION_SKIN, 0)
+        pos = pos + dir * safeDist
+        local leftover = remaining - dir * safeDist
+        local intoSurface = leftover:Dot(hit.Normal)
+        if intoSurface < 0 then
+            remaining = leftover - hit.Normal * intoSurface
+        else
+            break
+        end
+    end
+
+    return pos
+end
+
 RunService.Heartbeat:Connect(function(dt)
     for player, g in pairs(grabs) do
         if not player.Parent or not g.part.Parent or not hasToolEquipped(player) then
             endGrab(player, true)
         else
-            local newPos = g.part.Position:Lerp(g.targetPos, math.clamp(dt * 25, 0, 1))
+            local desiredPos = g.lastPos:Lerp(g.targetPos, math.clamp(dt * 25, 0, 1))
+            local newPos = resolveCollision(player, g.part, g.lastPos, desiredPos, g.rot)
             if dt > 0 then
                 g.vel = (newPos - g.lastPos) / dt
             end
