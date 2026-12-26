@@ -45,14 +45,32 @@ local function pickPart(screenPos)
     return part, result.Position, ray
 end
 
+local function detachJoints(part)
+    local disabled = {}
+    for _, j in ipairs(part:GetJoints()) do
+        if (j:IsA("WeldConstraint") or j:IsA("JointInstance")) and j.Enabled then
+            j.Enabled = false
+            table.insert(disabled, j)
+        end
+    end
+    return disabled
+end
+
 local function beginGrab(input)
     if grab then return false end
     local part, hitPos, ray = pickPart(input.Position)
     if not part then return false end
+    local disabledJoints = detachJoints(part)
     if not touched[part] then
-        touched[part] = { anchored = part.Anchored, cf = part.CFrame }
+        touched[part] = { anchored = part.Anchored, cf = part.CFrame, joints = disabledJoints }
+    else
+        for _, j in ipairs(disabledJoints) do
+            table.insert(touched[part].joints, j)
+        end
     end
     part.Anchored = false
+    part.AssemblyLinearVelocity = Vector3.zero
+    part.AssemblyAngularVelocity = Vector3.zero
 
     local hl = Instance.new("Highlight")
     hl.Name = "DragHighlight"
@@ -64,19 +82,14 @@ local function beginGrab(input)
     hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
     hl.Parent = part
 
-    local bp = Instance.new("BodyPosition")
-    bp.MaxForce = Vector3.new(1e9, 1e9, 1e9)
-    bp.P = 30000
-    bp.D = 1500
-    bp.Position = part.Position
-    bp.Parent = part
-
     grab = {
         part = part,
         hl = hl,
-        bp = bp,
         input = input,
         pos = input.Position,
+        rot = part.CFrame - part.CFrame.Position,
+        lastPos = part.Position,
+        vel = Vector3.zero,
         dist = (hitPos - ray.Origin).Magnitude, -- keep the part at the same distance from the camera
         offset = part.Position - hitPos,        -- and keep the spot you touched under your finger
     }
@@ -87,30 +100,62 @@ local function endGrab()
     if not grab then return end
     local g = grab
     grab = nil
-    if g.bp then g.bp:Destroy() end
     if g.hl then g.hl:Destroy() end
-    if freeze and g.part.Parent then
-        g.part.AssemblyLinearVelocity = Vector3.zero
-        g.part.AssemblyAngularVelocity = Vector3.zero
-        g.part.Anchored = true
+    if g.part.Parent then
+        if freeze then
+            g.part.AssemblyLinearVelocity = Vector3.zero
+            g.part.AssemblyAngularVelocity = Vector3.zero
+            g.part.Anchored = true
+        else
+            g.part.Anchored = false
+            local vel = g.vel
+            if vel.Magnitude > 150 then
+                vel = vel.Unit * 150
+            end
+            g.part.AssemblyLinearVelocity = vel
+        end
     end
 end
 
-local renderConn = RunService.RenderStepped:Connect(function()
+local renderConn = RunService.RenderStepped:Connect(function(dt)
     if grab then
         if not grab.part.Parent then
+            if grab.hl then grab.hl:Destroy() end
             grab = nil
             return
         end
         local cam = workspace.CurrentCamera
+        if not cam then return end
         local ray = cam:ScreenPointToRay(grab.pos.X, grab.pos.Y)
-        grab.bp.Position = ray.Origin + ray.Direction * grab.dist + grab.offset
+        local targetPos = ray.Origin + ray.Direction * grab.dist + grab.offset
+        local newPos = grab.part.Position:Lerp(targetPos, math.clamp(dt * 25, 0, 1))
+        if dt > 0 then
+            grab.vel = (newPos - grab.lastPos) / dt
+        end
+        grab.lastPos = newPos
+        grab.part.Anchored = false
+        grab.part.AssemblyLinearVelocity = Vector3.zero
+        grab.part.AssemblyAngularVelocity = Vector3.zero
+        grab.part.CFrame = CFrame.new(newPos) * grab.rot
+    end
+end)
+
+local inputChangedConn = UserInputService.InputChanged:Connect(function(input)
+    if not grab then return end
+    if input == grab.input or input.UserInputType == Enum.UserInputType.MouseMovement then
+        grab.pos = input.Position
+    end
+end)
+
+local inputEndedConn = UserInputService.InputEnded:Connect(function(input)
+    if grab and input == grab.input then
+        endGrab()
     end
 end)
 
 local function onInput(_, state, input)
     local isMouseMove = input.UserInputType == Enum.UserInputType.MouseMovement
-    if state == Enum.UserInputState.Begin then
+    if state == Enum.UserInputState.Begin and not isMouseMove then
         if beginGrab(input) then return Enum.ContextActionResult.Sink end
     elseif state == Enum.UserInputState.Change then
         if grab then
@@ -148,6 +193,11 @@ local function resetAll()
             part.AssemblyAngularVelocity = Vector3.zero
             part.CFrame = data.cf
             part.Anchored = data.anchored
+            for _, j in ipairs(data.joints) do
+                if j.Parent then
+                    j.Enabled = true
+                end
+            end
         end
     end
     touched = {}
@@ -222,6 +272,8 @@ end)
 _G.DragPartsCleanup = function()
     setEnabled(false)
     renderConn:Disconnect()
+    inputChangedConn:Disconnect()
+    inputEndedConn:Disconnect()
     resetAll()
     gui:Destroy()
     _G.DragPartsCleanup = nil
